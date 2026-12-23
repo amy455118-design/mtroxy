@@ -23,17 +23,45 @@ const buildUrl = (config: AppConfig, method: string, params: Record<string, stri
   return targetUrl;
 };
 
+const MIN_REQUEST_INTERVAL_MS = 450;
+const RATE_LIMIT_BACKOFF_MS = [1100, 2200, 3500];
+let queueTail: Promise<void> = Promise.resolve();
+let lastRequestAt = 0;
+
+const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+const scheduleRequestSlot = () => {
+  const slot = queueTail.then(async () => {
+    const waitMs = Math.max(0, lastRequestAt + MIN_REQUEST_INTERVAL_MS - Date.now());
+    if (waitMs > 0) await wait(waitMs);
+    lastRequestAt = Date.now();
+  });
+  queueTail = slot.catch(() => {});
+  return slot;
+};
+
 const fetchApi = async <T>(url: string): Promise<T> => {
-  try {
+  for (let attempt = 0; attempt <= RATE_LIMIT_BACKOFF_MS.length; attempt++) {
+    await scheduleRequestSlot();
     const response = await fetch(url, { cache: 'no-store' });
+    if (response.status === 429) {
+      if (attempt < RATE_LIMIT_BACKOFF_MS.length) {
+        const retryAfter = Number(response.headers.get('Retry-After'));
+        const delayMs = Number.isFinite(retryAfter) && retryAfter > 0
+          ? Math.min(10000, Math.max(1000, Math.ceil(retryAfter * 1000)))
+          : RATE_LIMIT_BACKOFF_MS[attempt];
+        await wait(delayMs);
+        continue;
+      }
+      throw new Error('Proxy6 rate limit reached (HTTP 429). Please wait a moment and try again.');
+    }
     if (!response.ok) {
       throw new Error(`Network error: ${response.statusText}`);
     }
     const data: T = await response.json();
     return data;
-  } catch (error) {
-    throw error;
   }
+  throw new Error('Proxy6 rate limit reached (HTTP 429).');
 };
 
 export const checkBalance = async (config: AppConfig): Promise<ApiBaseResponse> => {

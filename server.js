@@ -32,7 +32,9 @@ const PROXY6_HOST = 'px6.link';
 const ALLOWED_PROXY_HOSTS = new Set(['px6.link', 'proxy6.net']);
 const UPSTREAM_TIMEOUT_MS = 15000;
 const MAX_BODY_BYTES = 16 * 1024;
-const REUSE_DELAY_MS = 400;
+const MIN_PROXY6_INTERVAL_MS = 450;
+const RATE_LIMIT_BACKOFF_MS = [1100, 2200, 3500, 5000];
+const UPSTREAM_USER_AGENT = 'Proxy6-Automator/1.0';
 
 const ALLOWED_VERSIONS = new Set(['3', '4', '6']);
 const ALLOWED_TYPES = new Set(['auto', 'http', 'socks']);
@@ -57,6 +59,38 @@ const MIME_TYPES = {
 };
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Global outbound throttle queue so all calls to Proxy6 stay safely under 3 req/sec
+let proxy6QueueTail = Promise.resolve();
+let lastProxy6CallAt = 0;
+
+const scheduleProxy6Slot = () => {
+  const slot = proxy6QueueTail.then(async () => {
+    const now = Date.now();
+    const waitMs = Math.max(0, lastProxy6CallAt + MIN_PROXY6_INTERVAL_MS - now);
+    if (waitMs > 0) {
+      await delay(waitMs);
+    }
+    lastProxy6CallAt = Date.now();
+  });
+  proxy6QueueTail = slot.catch(() => {});
+  return slot;
+};
+
+const parseRetryAfterMs = (headerVal, attempt) => {
+  if (headerVal) {
+    const seconds = Number(headerVal);
+    if (Number.isFinite(seconds) && seconds > 0) {
+      return Math.min(10000, Math.max(1000, Math.ceil(seconds * 1000)));
+    }
+    const dateMs = Date.parse(String(headerVal));
+    if (Number.isFinite(dateMs)) {
+      const diff = dateMs - Date.now();
+      if (diff > 0) return Math.min(10000, Math.max(1000, diff));
+    }
+  }
+  return RATE_LIMIT_BACKOFF_MS[attempt] || 5000;
+};
 
 const getConfiguredTokens = () => {
   const combined = [process.env.MTROXY_API_TOKEN || '', process.env.MTROXY_API_TOKENS || ''].join(',');
@@ -223,32 +257,26 @@ const resolveAuth = (req) => {
   };
 };
 
-const fetchJsonHttps = (urlObj) => {
+const fetchUpstreamOnce = (urlObj) => {
   return new Promise((resolve, reject) => {
     const req = https.get(
       urlObj,
       {
         timeout: UPSTREAM_TIMEOUT_MS,
-        headers: { Accept: 'application/json' },
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': UPSTREAM_USER_AGENT,
+        },
       },
       (upstreamRes) => {
         const chunks = [];
         upstreamRes.on('data', (chunk) => chunks.push(chunk));
         upstreamRes.on('end', () => {
-          const body = Buffer.concat(chunks).toString('utf8');
-          if ((upstreamRes.statusCode || 500) < 200 || (upstreamRes.statusCode || 500) >= 300) {
-            const err = new Error(`Upstream Proxy6 HTTP ${upstreamRes.statusCode || 500}`);
-            err.statusCode = 502;
-            reject(err);
-            return;
-          }
-          try {
-            resolve(JSON.parse(body));
-          } catch {
-            const err = new Error('Upstream Proxy6 returned invalid JSON.');
-            err.statusCode = 502;
-            reject(err);
-          }
+          resolve({
+            statusCode: upstreamRes.statusCode || 500,
+            headers: upstreamRes.headers || {},
+            body: Buffer.concat(chunks).toString('utf8'),
+          });
         });
       }
     );
@@ -263,6 +291,44 @@ const fetchJsonHttps = (urlObj) => {
       reject(err);
     });
   });
+};
+
+const fetchUpstreamWithRetry = async (urlObj) => {
+  for (let attempt = 0; attempt <= RATE_LIMIT_BACKOFF_MS.length; attempt++) {
+    await scheduleProxy6Slot();
+    const res = await fetchUpstreamOnce(urlObj);
+
+    if (res.statusCode === 429) {
+      if (attempt < RATE_LIMIT_BACKOFF_MS.length) {
+        const waitMs = parseRetryAfterMs(res.headers['retry-after'], attempt);
+        await delay(waitMs);
+        continue;
+      }
+      const retryAfterSeconds = Math.ceil(parseRetryAfterMs(res.headers['retry-after'], attempt) / 1000);
+      const err = new Error('Proxy6 rate limit reached (HTTP 429). Please wait a moment and try again.');
+      err.statusCode = 429;
+      err.retryAfterSeconds = retryAfterSeconds;
+      throw err;
+    }
+
+    return res;
+  }
+};
+
+const fetchJsonHttps = async (urlObj) => {
+  const upstreamRes = await fetchUpstreamWithRetry(urlObj);
+  if (upstreamRes.statusCode < 200 || upstreamRes.statusCode >= 300) {
+    const err = new Error(`Upstream Proxy6 HTTP ${upstreamRes.statusCode}`);
+    err.statusCode = 502;
+    throw err;
+  }
+  try {
+    return JSON.parse(upstreamRes.body);
+  } catch {
+    const err = new Error('Upstream Proxy6 returned invalid JSON.');
+    err.statusCode = 502;
+    throw err;
+  }
 };
 
 const callProxy6 = (apiKey, method = '', params = {}) => {
@@ -444,34 +510,7 @@ const handleApiRequest = async (req, res, parsedUrl) => {
       let orderId = null;
       let latestBalance = null;
 
-      // Check balance
-      const balanceRes = await callProxy6(auth.apiKey);
-      if (balanceRes.status === 'yes' && balanceRes.balance !== undefined) {
-        latestBalance = `${balanceRes.balance} ${balanceRes.currency}`;
-      } else if (balanceRes.error) {
-        return sendJson(res, 400, {
-          status: 'error',
-          error: `Balance check failed: ${balanceRes.error}`,
-        });
-      }
-      const currentBalanceNum = parseFloat(balanceRes.balance || '0') || 0;
-
-      // Estimate single unit price
-      let singlePrice = 0;
-      try {
-        const priceRes = await callProxy6(auth.apiKey, 'getprice', {
-          count: 1,
-          period: cfg.period,
-          version: cfg.version,
-        });
-        if (priceRes.status === 'yes' && priceRes.price) {
-          singlePrice = Number(priceRes.price) || 0;
-        }
-      } catch {
-        warnings.push('Could not fetch current unit price; proceeding.');
-      }
-
-      // Fetch active inventory for reuse
+      // Fetch active inventory (also includes balance & currency, saving an extra rate-limited call)
       const inventoryRes = await callProxy6(auth.apiKey, 'getproxy', { state: 'active', limit: 1000 });
       if (inventoryRes.status !== 'yes') {
         return sendJson(res, 400, {
@@ -479,6 +518,10 @@ const handleApiRequest = async (req, res, parsedUrl) => {
           error: inventoryRes.error || 'Failed to read active proxy inventory.',
         });
       }
+      if (inventoryRes.balance !== undefined) {
+        latestBalance = `${inventoryRes.balance} ${inventoryRes.currency}`;
+      }
+      const currentBalanceNum = parseFloat(inventoryRes.balance || '0') || 0;
 
       const inventory = inventoryRes.list ? Object.values(inventoryRes.list) : [];
       const nowUnix = Math.floor(Date.now() / 1000);
@@ -523,7 +566,6 @@ const handleApiRequest = async (req, res, parsedUrl) => {
             ids: proxy.id,
             new: newDescr,
           });
-          await delay(REUSE_DELAY_MS);
 
           if (updateRes.status !== 'yes') {
             warnings.push(`Skipped proxy ${proxy.host}:${proxy.port}: failed to update usage tag.`);
@@ -543,9 +585,19 @@ const handleApiRequest = async (req, res, parsedUrl) => {
 
       // Buy remaining proxies
       if (needed > 0) {
-        const estimatedCost = singlePrice * needed;
-        if (singlePrice > 0 && currentBalanceNum < estimatedCost && currentBalanceNum > 0) {
-          warnings.push(`Low balance: estimated cost ~${estimatedCost}, available ${currentBalanceNum}.`);
+        try {
+          const priceRes = await callProxy6(auth.apiKey, 'getprice', {
+            count: needed,
+            period: cfg.period,
+            version: cfg.version,
+          });
+          const estimatedCost = priceRes.status === 'yes' ? Number(priceRes.price) || 0 : 0;
+          if (estimatedCost > 0 && currentBalanceNum < estimatedCost && currentBalanceNum > 0) {
+            warnings.push(`Low balance: estimated cost ~${estimatedCost}, available ${currentBalanceNum}.`);
+          }
+        } catch (priceErr) {
+          if (priceErr && priceErr.statusCode === 429) throw priceErr;
+          warnings.push('Could not fetch current price; proceeding with purchase.');
         }
 
         const initDescr = `${cfg.description} 1/${cfg.maxReuse}`.trim();
@@ -616,8 +668,11 @@ const handleApiRequest = async (req, res, parsedUrl) => {
     const message = statusCode >= 500 && statusCode !== 502 && statusCode !== 503
       ? 'Internal server error.'
       : err.message;
+    const extraHeaders = statusCode === 429
+      ? { 'Retry-After': String(err.retryAfterSeconds || 5) }
+      : {};
     console.error(`[API Error] ${req.method} ${pathname}: ${err.message}`);
-    return sendJson(res, statusCode, { status: 'error', error: message });
+    return sendJson(res, statusCode, { status: 'error', error: message }, extraHeaders);
   }
 };
 
@@ -625,7 +680,7 @@ const handleApiRequest = async (req, res, parsedUrl) => {
  * Restricted CORS Proxy for the web frontend (/proxy?url=...)
  * Only allows HTTPS requests to px6.link / proxy6.net /api/* paths.
  */
-const handleProxyRequest = (req, res, parsedUrl) => {
+const handleProxyRequest = async (req, res, parsedUrl) => {
   applyCorsHeaders(req, res);
 
   if (req.method === 'OPTIONS') {
@@ -661,27 +716,22 @@ const handleProxyRequest = (req, res, parsedUrl) => {
     return sendJson(res, 403, { error: 'Target URL is not allowed.' });
   }
 
-  const proxyReq = https.get(
-    targetUrl,
-    { timeout: UPSTREAM_TIMEOUT_MS, headers: { Accept: 'application/json' } },
-    (proxyRes) => {
-      applySecurityHeaders(res);
-      res.writeHead(proxyRes.statusCode || 502, {
-        'Content-Type': 'application/json; charset=utf-8',
-        'Cache-Control': 'no-store',
-      });
-      proxyRes.pipe(res);
-    }
-  );
-
-  proxyReq.on('timeout', () => {
-    proxyReq.destroy(new Error('Upstream timeout'));
-  });
-
-  proxyReq.on('error', (e) => {
+  try {
+    const upstreamRes = await fetchUpstreamWithRetry(targetUrl);
+    applySecurityHeaders(res);
+    res.writeHead(upstreamRes.statusCode, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+    });
+    res.end(upstreamRes.body);
+  } catch (e) {
+    const statusCode = Number(e.statusCode) || 502;
+    const extraHeaders = statusCode === 429
+      ? { 'Retry-After': String(e.retryAfterSeconds || 5) }
+      : {};
     console.error(`[Proxy Error] ${e.message}`);
-    sendJson(res, 502, { error: 'Proxy request failed.' });
-  });
+    sendJson(res, statusCode, { error: statusCode === 429 ? e.message : 'Proxy request failed.' }, extraHeaders);
+  }
 };
 
 const serveStaticFile = (res, rawPathname) => {
