@@ -3,10 +3,11 @@ import React, { useState, useEffect } from 'react';
 import { DEFAULT_CONFIG } from './constants';
 import { AppConfig, LogEntry, ProxyItem } from './types';
 import { SettingsPanel } from './components/SettingsPanel';
+import { ApiDocsModal } from './components/ApiDocsModal';
 import { LogViewer } from './components/LogViewer';
 import { Login } from './components/Login';
 import { buyProxies, checkBalance, getProxies, getPrice, setProxyDescription } from './services/proxy6Service';
-import { Play, ShieldCheck, Wallet, Loader2, AlertCircle, Copy, Check, LogOut, RefreshCw } from 'lucide-react';
+import { Play, ShieldCheck, Wallet, Loader2, AlertCircle, Copy, Check, LogOut, RefreshCw, Code2 } from 'lucide-react';
 import { useLanguage } from './contexts/LanguageContext';
 
 // Helper to delay execution to avoid rate limits (max 3 req/sec -> safe 400ms delay)
@@ -57,6 +58,7 @@ export default function App() {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [config, setConfig] = useState<AppConfig>(DEFAULT_CONFIG);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isApiDocsOpen, setIsApiDocsOpen] = useState(false);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [isProcessing, setIsProcessing] = useState(false);
   const [balance, setBalance] = useState<string | null>(null);
@@ -341,6 +343,21 @@ export default function App() {
         onToggle={() => setIsSettingsOpen(!isSettingsOpen)} 
         onSave={handleSaveConfig}
       />
+
+      <ApiDocsModal
+        config={config}
+        isOpen={isApiDocsOpen}
+        onClose={() => setIsApiDocsOpen(false)}
+      />
+
+      <button
+        onClick={() => setIsApiDocsOpen(true)}
+        className="fixed top-4 left-4 px-3 py-2 text-xs font-semibold text-slate-300 hover:text-white transition-colors z-30 bg-slate-800 rounded-full shadow-lg border border-slate-700 flex items-center gap-1.5"
+        title={t('apiAccess')}
+      >
+        <Code2 size={16} className="text-blue-400" />
+        <span>API</span>
+      </button>
 
       <div className="w-full max-w-2xl space-y-8 relative">
         

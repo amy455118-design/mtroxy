@@ -82,7 +82,20 @@ export const translations = {
     cautionPrice: "Could not fetch current pricing. Proceeding with caution.",
     manualCORS: "Network error. Try enabling CORS Proxy in settings.",
     autoCopied: "Proxy copied to clipboard automatically",
-    manualCopyRequired: "Auto-copy blocked by browser. Please copy manually."
+    manualCopyRequired: "Auto-copy blocked by browser. Please copy manually.",
+    apiAccess: "API Docs",
+    apiTitle: "Automation API",
+    apiSubtitle: "Same-domain REST API for scripts using your smart reuse-then-buy logic (including auto proxy type matching).",
+    apiInternalTeam: "Internal Team",
+    apiInternalDesc: "Bearer token + server Proxy6 key",
+    apiPartnerTeam: "Partner Team",
+    apiPartnerDesc: "Send their own Proxy6 API key",
+    apiEndpoints: "Endpoints",
+    apiQuickExample: "Quick Example",
+    apiPlainText: "Plain Text Output (IP:PORT:USER:PASS)",
+    apiEnvSetup: "Server Environment Setup",
+    apiEnvInternal: "Set these variables on your host so internal scripts never need the real Proxy6 key (comma-separated tokens allow easy rotation per developer).",
+    apiEnvPartner: "No server configuration needed. Partner scripts pass their own Proxy6 key in the X-Proxy6-Key header."
   },
   pt: {
     // Login
@@ -164,7 +177,20 @@ export const translations = {
     cautionPrice: "Não foi possível obter preço atual. Prosseguindo com cautela.",
     manualCORS: "Erro de rede. Tente ativar o Proxy CORS nas configurações.",
     autoCopied: "Proxy copiado automaticamente",
-    manualCopyRequired: "Cópia automática bloqueada pelo navegador. Copie manualmente."
+    manualCopyRequired: "Cópia automática bloqueada pelo navegador. Copie manualmente.",
+    apiAccess: "API Docs",
+    apiTitle: "API de Automação",
+    apiSubtitle: "API REST no mesmo domínio com a lógica inteligente de reutilização e compra (incluindo o tipo auto).",
+    apiInternalTeam: "Time Interno",
+    apiInternalDesc: "Bearer token + chave no servidor",
+    apiPartnerTeam: "Time Parceiro",
+    apiPartnerDesc: "Envia a própria chave Proxy6",
+    apiEndpoints: "Endpoints",
+    apiQuickExample: "Exemplo Rápido",
+    apiPlainText: "Saída em Texto Simples (IP:PORTA:USER:PASS)",
+    apiEnvSetup: "Configuração no Servidor",
+    apiEnvInternal: "Configure estas variáveis no servidor para que os scripts internos não precisem da chave real da Proxy6 (tokens separados por vírgula facilitam revogar por pessoa).",
+    apiEnvPartner: "Nenhuma configuração no servidor é necessária. O time parceiro envia a própria chave no header X-Proxy6-Key."
   },
   es: {
     // Login
@@ -246,6 +272,19 @@ export const translations = {
     cautionPrice: "No se pudo obtener precio actual. Procediendo con precaución.",
     manualCORS: "Error de red. Intente habilitar Proxy CORS en la configuración.",
     autoCopied: "Proxy copiado automáticamente",
-    manualCopyRequired: "Copia automática bloqueada por el navegador. Copiar manualmente."
+    manualCopyRequired: "Copia automática bloqueada por el navegador. Copiar manualmente.",
+    apiAccess: "API Docs",
+    apiTitle: "API de Automatización",
+    apiSubtitle: "API REST en el mismo dominio con la lógica inteligente de reutilización y compra (incluido el tipo auto).",
+    apiInternalTeam: "Equipo Interno",
+    apiInternalDesc: "Bearer token + clave en servidor",
+    apiPartnerTeam: "Equipo Externo",
+    apiPartnerDesc: "Envía su propia clave Proxy6",
+    apiEndpoints: "Endpoints",
+    apiQuickExample: "Ejemplo Rápido",
+    apiPlainText: "Salida en Texto Plano (IP:PUERTO:USER:PASS)",
+    apiEnvSetup: "Configuración del Servidor",
+    apiEnvInternal: "Define estas variables en tu servidor para que los scripts internos no necesiten la clave real de Proxy6 (tokens separados por coma facilitan rotarlos).",
+    apiEnvPartner: "No se requiere configuración en el servidor. El equipo externo envía su clave en la cabecera X-Proxy6-Key."
   }
 };
